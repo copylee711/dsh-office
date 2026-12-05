@@ -18,6 +18,16 @@ export function redirectText(skill: string, app: 'word' | 'ppt'): string {
   ].join('\n')
 }
 
+/** Routing for the unified host skill, based on which live editors are available. */
+export function officeSkillNote(installed: ReadonlySet<string>): string | undefined {
+  const editors = [installed.has('word') ? 'Word' : '', installed.has('ppt') ? 'PowerPoint' : ''].filter(Boolean)
+  if (editors.length === 0) return undefined
+  return [
+    `For live ${editors.join(' and ')} editing, use office_open with an absolute path, then office_read, office_edit, office_render and office_save.`,
+    'Keep the built-in office workflow for spreadsheets and for document_render (including PDF), document_convert (including legacy formats) and document_recalculate.',
+  ].join('\n')
+}
+
 /** System-prompt section: when to reach for the office_ tools, in as few tokens as will do. */
 export function promptText(): string {
   return [

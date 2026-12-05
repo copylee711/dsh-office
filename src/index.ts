@@ -14,7 +14,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from './system-prompt-service.js'
 import type { AppStatus } from './format.js'
 import { HelperClient } from './helper-client.js'
-import { FILE_SKILLS, promptText, redirectText } from './prompt.js'
+import { FILE_SKILLS, officeSkillNote, promptText, redirectText } from './prompt.js'
 import { resolveConfig, type Settings } from './settings.js'
 import { createTools } from './tools.js'
 
@@ -63,8 +63,8 @@ export const Config: z<Config> = z.object({
     'en-US': { $description: 'Whole-document visual check: on save, show the AI every page if it has not looked since its last edits' },
   }),
   preferLive: z.boolean().default(true).volatile().i18n({
-    'zh-CN': { $description: '优先在真实 Office 里操作：AI 想加载 DSH 自带的 office-docx / office-pptx 技能（用脚本改文件）时，先把它引回本插件；表格的 office-xlsx 技能照常加载' },
-    'en-US': { $description: 'Prefer the real Office app: when the AI reaches for the host\'s file-based office-docx / office-pptx skills, point it back to this plugin first; office-xlsx loads as usual' },
+    'zh-CN': { $description: '优先在真实 Office 里操作：在新版 DSH 的 office 技能结果中加入 Word / PowerPoint 编辑指引，保留 document_* 和表格说明；旧版仍引导 office-docx / office-pptx' },
+    'en-US': { $description: 'Prefer the real Office app: add Word / PowerPoint editing guidance to the unified office skill, retaining document_* and spreadsheet instructions; still redirect legacy office-docx / office-pptx' },
   }),
   showOnOpen: z.boolean().default(true).volatile().i18n({
     'zh-CN': { $description: '打开文档时把它的窗口带到前台' },
@@ -155,20 +155,25 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') retire(agent) })
   ctx.on('agent/disposed', ({ agent }) => { retire(agent) })
 
-  // The host's file-based Office skills tell the model to build the file with a script. The first time one is
-  // loaded in a session, the model reads this plugin's short skill instead. The skill itself loads as usual and
-  // succeeds; what is replaced, after it ran, is the text shown to the model — the one thing the host lets a
-  // plugin replace on a finished call (a result changed around the call is rebuilt from the skill's own value,
-  // and a refusal before it shows the user a red error at the start of every session).
+  // The unified skill enables document_* tools, so retain its result and prepend routing guidance.
+  // For the older dedicated Word and PowerPoint skills, replace the text for the first load in a
+  // session after the host has successfully loaded the skill. Subsequent calls get its original text.
   const redirected = new Set<string>()
   ctx.on('tools/post-execute', async (exec, result, next) => {
     if (exec.name !== 'skill' || result.isError || !settings().preferLive) return next()
     const skill = String((exec.arguments as { name?: unknown } | undefined)?.name ?? '')
-    const app = FILE_SKILLS[skill]
-    if (app === undefined) return next()
+    if (skill === 'office') {
+      if (!ctx.tools.get('office_open', exec.agent) || !ctx.tools.get('office_edit', exec.agent)) return next()
+      const guidance = officeSkillNote(await installedApps())
+      const decision = await next()
+      if (guidance === undefined || decision.kind !== 'accept' || decision.value !== undefined) return decision
+      return { ...decision, content: [{ type: 'text', text: guidance }, ...(decision.content ?? result.content)] }
+    }
+    if (!Object.hasOwn(FILE_SKILLS, skill)) return next()
+    const app = FILE_SKILLS[skill]!
     const session = (exec.agent as { session?: { id?: string } } | undefined)?.session?.id ?? 'default'
     const key = `${session}:${skill}`
-    if (redirected.has(key) || !(await installedApps()).has(app)) return next()
+    if (!(await installedApps()).has(app) || redirected.has(key)) return next()
     redirected.add(key)
     return { kind: 'accept', content: [{ type: 'text', text: redirectText(skill, app) }] }
   })
