@@ -1,4 +1,6 @@
-import { writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { HelperLike } from '../src/helper-client.js'
 import { formatOpened, formatStatus } from '../src/format.js'
@@ -119,6 +121,56 @@ describe('office tools', () => {
     await expect(run('office_open', { path: 'relative.docx' })).rejects.toThrow(/absolute/)
   })
 
+
+  it.each(['', ' \t '])('opens without a template when it is blank (%j)', async template => {
+    const path = 'C:\\t\\existing.docx'
+    const { calls, run } = setup(() => ({ app: 'word', name: 'existing.docx', path, saved: true, active: true, how: 'opened' }))
+    const opened = await run('office_open', { path, template })
+    expect(calls[0]).toMatchObject({ cmd: 'open', args: { app: 'word', path } })
+    expect(calls[0]!.args).not.toHaveProperty('template')
+    expect(opened.text).toContain('Opened')
+  })
+
+  it('treats a blank open path as omitted, but still requires a destination when copying a template', async () => {
+    const { calls, run } = setup(() => ({ app: 'word', name: 'Document1', saved: false, active: true, how: 'created' }))
+    await run('office_open', { path: '', app: 'word' })
+    expect(calls[0]).toMatchObject({ cmd: 'open', args: { app: 'word' } })
+    expect(calls[0]!.args).not.toHaveProperty('path')
+    await expect(run('office_open', { path: '', template: 'C:\\t\\source.docx' })).rejects.toThrow(/With template, give path/)
+    await expect(run('office_open', { path: 'C:\\t\\new.docx', template: 'relative.docx' })).rejects.toThrow(/template must be an absolute path/)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('refuses to overwrite an existing template-copy destination and explains template mode', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-office-issue-8-'))
+    const path = join(dir, 'existing.docx')
+    try {
+      writeFileSync(path, 'untouched')
+      const { calls, run } = setup(() => null)
+      await expect(run('office_open', { path, template: join(dir, 'source.docx') })).rejects.toThrow(/With template, path is where the copy is saved/)
+      expect(readFileSync(path, 'utf8')).toBe('untouched')
+      expect(calls).toEqual([])
+    } finally {
+      if (existsSync(path)) unlinkSync(path)
+      rmdirSync(dir)
+    }
+  })
+
+  it.each(['', ' \t '])('saves in place and keeps the current document when the save path is blank (%j)', async path => {
+    const doc = 'C:\\t\\existing.docx'
+    const { calls, run } = setup(cmd => {
+      if (cmd === 'open') return { app: 'word', name: 'existing.docx', path: doc, saved: true, active: true, how: 'opened' }
+      if (cmd === 'save') return { path: 'C:\\t\\canonical.docx', bytes: 5 }
+      return { paragraphs: 1, tables: 0, items: [] }
+    })
+    await run('office_open', { path: doc })
+    await expect(run('office_save', { path: 'relative.docx' })).rejects.toThrow(/path must be an absolute path/)
+    const saved = await run('office_save', { path })
+    expect(calls[1]).toEqual({ cmd: 'save', args: { app: 'word', doc } })
+    expect(saved.text).not.toContain('The open document is now this file.')
+    await run('office_read', {})
+    expect(calls[2]).toEqual({ cmd: 'read', args: { app: 'word', doc } })
+  })
   it('hands over the operations of an app once, when it is first used, and again on request', async () => {
     const { run, tools } = setup(cmd => cmd === 'open'
       ? { app: 'word', name: 'a.docx', path: 'C:\\t\\a.docx', saved: true, active: true, how: 'created' }

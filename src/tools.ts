@@ -16,6 +16,11 @@ import { formulasOf } from './omml.js'
 import type { HelperLike } from './helper-client.js'
 import type { Settings } from './settings.js'
 
+// Some model callers send blank strings instead of omitting optional paths.
+function givenPath(value?: string): string | undefined {
+  return value?.trim() === '' ? undefined : value
+}
+
 type ToolDefinition = ReturnType<typeof defineTool>
 
 export interface ToolHost {
@@ -305,20 +310,23 @@ export function createTools(host: ToolHost): ToolDefinition[] {
     description: 'Open a .docx / .xlsx / .pptx file in Word, Excel or PowerPoint so the user watches the work and can edit alongside; a path that does not exist yet creates the file. If the file is already open it is used as it is. Call this before the other office_ tools.',
     parameters: {
       path: { type: 'string', description: 'Absolute path of the file. Omit to start an unsaved new document (then app is required).' },
-      template: { type: 'string', description: 'Absolute path of a template or an example to start from: it is copied to path (which must not exist yet) and the copy is opened, the original left untouched. Use it when the user gives a template or a sample whose look the new document should have.' },
+      template: { type: 'string', description: 'Absolute path of a template or an example to start from: it is copied to path (which must not exist yet) and the copy is opened, the original left untouched. To open an existing document, give only path and leave template out.' },
       app: { type: 'string', enum: ['word', 'excel', 'ppt'], description: 'Needed only without path.' },
       show: { type: 'boolean', description: 'true brings the document\'s window into view even in silent mode. Needed only before working on the window itself with mouse / keyboard tools.' },
     },
     output,
     timeoutMs: 90_000,
     async execute(args, exec): Promise<Value> {
-      const { path, app, template, show } = args as { path?: string; app?: string; template?: string; show?: boolean }
+      const input = args as { path?: string; app?: string; template?: string; show?: boolean }
+      const { app, show } = input
+      const path = givenPath(input.path)
+      const template = givenPath(input.template)
       if (path !== undefined && !isAbsolute(path)) throw new Error('path must be an absolute path.')
       if (template !== undefined) {
         if (path === undefined) throw new Error('With template, give path: where the copy is to be saved.')
-        if (!isAbsolute(template)) throw new Error('template must be an absolute path.')
+        if (!isAbsolute(template)) throw new Error('template must be an absolute path. To open an existing document, give only path and leave template out.')
         if (extname(template).toLowerCase() !== extname(path).toLowerCase()) throw new Error('template and path must be the same kind of file.')
-        if (await access(path).then(() => true, () => false)) throw new Error(`${path} exists already: pick a path that does not, the template is copied there.`)
+        if (await access(path).then(() => true, () => false)) throw new Error(`${path} exists already. With template, path is where the copy is saved and must not exist yet. To open an existing document, give only path and leave template out.`)
         await copyFile(template, path).catch(error => { throw new Error(`Could not copy the template: ${error instanceof Error ? error.message : String(error)}`) })
       }
       const kind = appOf({ ...(app === undefined ? {} : { app }), ...(path === undefined ? {} : { path }) })
@@ -479,21 +487,22 @@ export function createTools(host: ToolHost): ToolDefinition[] {
     timeoutMs: 120_000,
     async execute(args, exec): Promise<Value> {
       const input = args as Target & { path?: string }
-      if (input.path !== undefined && !isAbsolute(input.path)) throw new Error('path must be an absolute path.')
+      const saveAs = givenPath(input.path)
+      if (saveAs !== undefined && !isAbsolute(saveAs)) throw new Error('path must be an absolute path. Omit it to save in place.')
       const on = target(input)
       // Edits made after the model last tidied the pages can leave the foot of a page empty before a figure or table
       // again: Word documents get that pass once more before they are saved, and the reply says what moved.
       let tidied = ''
-      if (on.app === 'word' && unseen.has(keyOf(on)) && extname(input.path ?? '').toLowerCase() !== '.pdf') {
+      if (on.app === 'word' && unseen.has(keyOf(on)) && extname(saveAs ?? '').toLowerCase() !== '.pdf') {
         try {
           const pass = await helper.call<{ done?: string[] }>('edit', { ...on, ops: [{ op: 'fill_gaps' }] }, 100_000)
           const said = pass.done?.[0] ?? ''
           if (said !== '' && !/^no page/.test(said)) tidied = ` Before saving, ${said}.`
         } catch { /* a document that cannot be tidied is saved as it is */ }
       }
-      const result = await helper.call<{ path: string; bytes: number }>('save', { ...on, ...(input.path === undefined ? {} : { path: input.path }) }, 110_000)
+      const result = await helper.call<{ path: string; bytes: number }>('save', { ...on, ...(saveAs === undefined ? {} : { path: saveAs }) }, 110_000)
       // Saved under a new name, the open document IS that file now; a PDF is only an export.
-      const moved = input.path !== undefined && extname(input.path).toLowerCase() !== '.pdf'
+      const moved = saveAs !== undefined && extname(saveAs).toLowerCase() !== '.pdf'
       const wasUnseen = unseen.delete(keyOf(on))
       if (moved) { if (own.delete(keyOf(on))) own.add(keyOf({ app: on.app, doc: result.path })); current = { app: on.app, doc: result.path } }
       const text = `Saved ${result.path} (${result.bytes} bytes).${moved ? ' The open document is now this file.' : ''}${tidied}`
@@ -511,7 +520,7 @@ export function createTools(host: ToolHost): ToolDefinition[] {
         return { text }
       }
     },
-    presentCall: args => card(`保存 ${fileName((args as { path?: string }).path ?? (args as Target).doc) || '当前文档'}`),
+    presentCall: args => card(`保存 ${fileName(givenPath((args as { path?: string }).path) ?? (args as Target).doc) || '当前文档'}`),
   }))
 
   tools.push(defineTool({

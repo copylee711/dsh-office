@@ -95,6 +95,13 @@ AI 只有在调用保存时才写入文件，不会替你关闭文档。
 | `office_close` | 关闭 AI 自己打开或新建的文档；你原本开着的文档会被拒绝，有未保存修改时必须明确说保存还是丢弃 |
 | `office_help` | 列出某个应用（Word / Excel / PowerPoint）下 `office_edit` 的全部操作和字段 |
 
+使用 `office_open` 时：
+- 打开已有文件：只传绝对路径 `path`，省略 `template`。
+- 新建空白文档：传一个尚不存在的 `path`，或省略 `path` 并传 `app`（未保存）。
+- 从模板新建：`template` 是已有模板的绝对路径，`path` 是尚不存在的副本路径。不会覆盖已有文件。
+
+`office_save` 省略 `path` 会就地保存。这两个工具的可选路径参数传空字符串或纯空白时，按省略处理。
+
 `office_edit` 支持的操作：
 
 - Word：`insert_diagram`（流程图、结构图：用 Word 自己的形状画在文档里，节点按行列摆放，连线自动走直角，画完仍可逐个编辑）、`insert_paragraphs`、`set_text`、`replace_text`、`format_text`、`delete_range`、`insert_table`、`set_cell`、`insert_image`、`set_image`、`format_table`、`insert_references`、`insert_footnote`、`edit_footnote`、`delete_footnote`、`footnote_settings`、`style_format`、`page_setup`、`page_numbers`、`header`、`page_break`、`insert_toc`、`update_fields`
