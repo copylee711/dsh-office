@@ -2255,7 +2255,7 @@ static class Program
                 int end = (int)spot.End;
                 for (int i = 0; i < occurrence; i++)
                 {
-                    if (!(bool)spot.Find.Execute(FindText: find.Replace("^", "^^"), MatchCase: true, MatchWildcards: false, Forward: true, Wrap: 0)) throw new Fail("NOT_FOUND", "The requested occurrence was not found in this paragraph.");
+                    if (!(bool)spot.Find.Execute(FindText: find.Replace("^", "^^"), MatchCase: true, MatchWholeWord: false, MatchWildcards: false, MatchSoundsLike: false, MatchAllWordForms: false, Forward: true, Wrap: 0)) throw new Fail("NOT_FOUND", "The requested occurrence was not found in this paragraph.");
                     if (i + 1 < occurrence) { spot.Collapse(0); spot.End = end; }
                 }
                 spot.Collapse(where == "before" ? 1 : 0);
@@ -2280,6 +2280,119 @@ static class Program
         }
         else WordFormat(NoteBody(target), op);
         return "edited footnote " + op.Int("footnote", 0) + MathNote();
+    }
+
+    // ───────────────────────── comments ─────────────────────────
+
+    /// The text of a comment, without the marks Word puts around it.
+    static string CommentText(dynamic comment)
+    {
+        dynamic body = comment.Range.Duplicate;
+        string text = (string)body.Text ?? "";
+        if (text.StartsWith("\u0002", StringComparison.Ordinal)) body.Start = (int)body.Start + 1;
+        if (((string)body.Text ?? "").EndsWith("\r", StringComparison.Ordinal)) body.End = (int)body.End - 1;
+        return Clean((string)body.Text);
+    }
+
+    static dynamic FindComment(dynamic doc, Bag op)
+    {
+        if (op.Has("para") || op.Has("to")) throw new Fail("BAD_ARGS", "comment cannot be combined with para/to.");
+        int index = op.Int("comment", 0);
+        if (index < 1 || index > (int)doc.Comments.Count) throw new Fail("ANCHOR_MISSING", "There is no comment " + index + " (the document has " + (int)doc.Comments.Count + "). Read comments again.");
+        if (op.Raw("expect") == null) throw new Fail("BAD_ARGS", "Comment edits need expect: the first words of the comment as last read.");
+        dynamic comment = doc.Comments[index];
+        string actual = CommentText(comment), expect = op.Str("expect", "");
+        if (!actual.StartsWith(expect, StringComparison.Ordinal)) throw new Fail("ANCHOR_MISMATCH", "Comment " + index + " no longer starts with expect. Read comments again.");
+        return comment;
+    }
+
+    static void FillComment(dynamic comment, string text, Bag format)
+    {
+        dynamic body = comment.Range.Duplicate;
+        body.Text = Lines(text);
+        if (format != null) WordFormat(comment.Range, format);
+    }
+
+    /// The range a comment is attached to, as the text it covers.
+    static string CommentScope(dynamic comment)
+    {
+        try { return Clean((string)comment.Scope.Text); } catch (Exception) { return ""; }
+    }
+
+    static string CommentOp(dynamic doc, string type, Bag op)
+    {
+        if (type == "insert_comment")
+        {
+            string text = op.Need("text");
+            if (string.IsNullOrWhiteSpace(text)) throw new Fail("BAD_ARGS", "A comment must contain text.");
+            if (op.Raw("expect") == null) throw new Fail("BAD_ARGS", "insert_comment needs para and expect.");
+            dynamic p = Para(doc, op.Int("para", 0), op.Str("expect", null));
+            dynamic spot = p.Range.Duplicate;
+            spot.End = (int)spot.End - 1;
+            if (op.Has("find"))
+            {
+                string find = op.Need("find");
+                int occurrence = op.Int("occurrence", 1);
+                if (find.Length == 0 || occurrence < 1) throw new Fail("BAD_ARGS", "Use nonempty find and occurrence >= 1.");
+                int end = (int)spot.End;
+                for (int i = 0; i < occurrence; i++)
+                {
+                    if (!(bool)spot.Find.Execute(FindText: find.Replace("^", "^^"), MatchCase: true, MatchWildcards: false, Forward: true, Wrap: 0)) throw new Fail("NOT_FOUND", "The requested occurrence was not found in this paragraph.");
+                    if (i + 1 < occurrence) spot.SetRange((int)spot.End, end);
+                }
+            }
+            else
+            {
+                if (op.Has("occurrence")) throw new Fail("BAD_ARGS", "occurrence needs find.");
+                spot.Start = (int)p.Range.Start;
+                spot.End = (int)p.Range.End - 1;
+            }
+            doc.Comments.Add(spot, text);
+            return "inserted comment (read comments for current collection indices)";
+        }
+        dynamic target = FindComment(doc, op);
+        if (type == "delete_comment") { target.Delete(); return "deleted comment"; }
+        if (op.Has("text"))
+        {
+            string text = op.Need("text");
+            if (string.IsNullOrWhiteSpace(text)) throw new Fail("BAD_ARGS", "A comment must contain text.");
+            FillComment(target, text, op);
+        }
+        else WordFormat(target.Range, op);
+        return "edited comment " + op.Int("comment", 0);
+    }
+
+    static List<object> ReadComments(dynamic doc, int from, int to, bool all, bool full)
+    {
+        List<object> result = new List<object>();
+        int total = (int)doc.Comments.Count;
+        if (total == 0) return result;
+        for (int i = 1; i <= total; i++)
+        {
+            dynamic comment = doc.Comments[i];
+            int para = 0, page = 0, section = 0;
+            string scope = "";
+            dynamic anchor = null;
+            try { anchor = comment.Scope; } catch (COMException) { }
+            if (anchor != null)
+            {
+                try { para = (int)doc.Range(0, (int)anchor.Start).Paragraphs.Count; } catch (COMException) { }
+                try { page = (int)anchor.Information[3]; } catch (COMException) { }
+                try { section = (int)anchor.Information[2]; } catch (COMException) { }
+                try { scope = Clean((string)anchor.Text); } catch (COMException) { }
+            }
+            if (!all && (para < from || para > to)) continue;
+            string text = CommentText(comment);
+            string author = null, initials = null;
+            try { author = (string)comment.Author; } catch (Exception) { }
+            try { initials = (string)comment.Initial; } catch (Exception) { }
+            Dictionary<string, object> item = new Dictionary<string, object> { { "i", i }, { "para", para }, { "page", page }, { "section", section }, { "text", full ? text : Clip(text, 100) } };
+            if (author != null) item["author"] = author;
+            if (initials != null) item["initials"] = initials;
+            if (scope.Length > 0) item["scope"] = full ? scope : Clip(scope, 60);
+            result.Add(item);
+        }
+        return result;
     }
 
     static string MarkNotes(dynamic doc, dynamic range)
@@ -2393,6 +2506,7 @@ static class Program
             result["cells"] = grid;
             int firstPara = (int)doc.Range(0, table.Range.Start).Paragraphs.Count, lastPara = (int)doc.Range(0, table.Range.End).Paragraphs.Count;
             result["footnotes"] = ReadNotes(doc, firstPara, lastPara, a.Flag("footnotes", false), a.Flag("full", false));
+            result["comments"] = ReadComments(doc, firstPara, lastPara, a.Flag("comments", false), a.Flag("full", false));
             return result;
         }
         int from = Math.Max(1, a.Int("from", 1)), count = Math.Max(1, Math.Min(400, a.Int("count", 120)));
@@ -2474,6 +2588,7 @@ static class Program
         result["from"] = from;
         result["items"] = items;
         result["footnotes"] = ReadNotes(doc, from, shown, a.Flag("footnotes", false), full);
+        result["comments"] = ReadComments(doc, from, shown, a.Flag("comments", false), full);
         if (shown < total) result["more"] = "Paragraphs " + (shown + 1) + "–" + total + " not shown; read them with \"from\".";
         return result;
     }
@@ -3086,6 +3201,7 @@ static class Program
     static string WordOp(dynamic doc, string type, Bag op)
     {
         if (type == "insert_footnote" || type == "edit_footnote" || type == "delete_footnote" || type == "footnote_settings") return NoteOp(doc, type, op);
+        if (type == "insert_comment" || type == "edit_comment" || type == "delete_comment") return CommentOp(doc, type, op);
         if (type == "replace_text")
         {
             string find = op.Need("find"), replace = Lines(op.Raw("replace") ?? "");
