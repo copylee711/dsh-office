@@ -20,6 +20,17 @@ $d=$null
 try {
  $d=$app.Documents.Add()
  $d.Content.Text="Anchor one, repeat first, repeat second." + [Environment]::NewLine + "Anchor two." + [Environment]::NewLine
+ $h=$d.Sections.Item(1).Headers.Item(1).Range
+ $h.Text="Logo"+[char]9+"Company"
+ $h.ParagraphFormat.Alignment=0
+ Add-Type -AssemblyName System.Drawing
+ $bmp=New-Object System.Drawing.Bitmap(12,12)
+ $logo=Join-Path $PSScriptRoot 'logo.png'
+ $bmp.Save($logo,[System.Drawing.Imaging.ImageFormat]::Png)
+ $bmp.Dispose()
+ $h.End=$h.End-1
+ $h.Collapse(0)
+ [void]$h.InlineShapes.AddPicture($logo,$false,$true,$h)
  $d.SaveAs2('${doc.replaceAll("'", "''")}',16)
 } finally { if($d){$d.Close(0)}; ${suite === 'microsoft' ? 'try {$app.Quit()} catch {}' : ''} }
 `, 'utf8')
@@ -90,6 +101,42 @@ try {
  assert.equal(r.comments.length, 1)
  assert.equal(r.comments[0].text, 'Whole paragraph comment.')
  await call('save')
+ await failure('COMPLEX_HEADER',{op:'header',text:'Do not clear logo'})
+ await failure('NO_HEADINGS',{op:'insert_toc',where:'start'})
+ assert.equal((await read({statistics:true,from:2,count:1})).statistics.words,2)
+ await edit({op:'section_break',para:2,expect:'Anchor two.'})
+ r = await read()
+ assert.equal(r.sections,2)
+ assert.ok(r.items.some(i => i.sectionBreak === 2), JSON.stringify(r))
+ const second = r.items.find(i => i.text.startsWith('Anchor two.')).i
+ await edit({op:'header',section:2,replace:true,text:'New header'}, {op:'header',section:2,text:'Changed'}, {op:'page_numbers',section:2,start:1})
+ await failure('COMPLEX_HEADER',{op:'header',section:1,text:'Still protected'})
+ await edit({op:'page_break',para:second,expect:'Anchor two.'})
+ assert.ok((await read()).items.some(i => i.pageBreakBefore))
+ const preview = await call('render',{page:1,width:480,out:join(dir,'check.png')})
+ assert.equal(preview.unsaved,true)
+ await edit({op:'format_text',para:1,expect:'Anchor one',style:'Heading 1'})
+ await edit({op:'insert_toc',where:'start'})
+ await failure('TOC_EXISTS',{op:'insert_toc',where:'start'})
+ await call('save')
+ await call('close',{save:true})
+ const verify = join(dir,'verify.ps1')
+ writeFileSync(verify, `
+ $ErrorActionPreference='Stop'
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PSScriptRoot 'acceptance.docx'))
+ try {
+   $headers=foreach ($e in $zip.Entries | Where-Object FullName -like 'word/header*.xml') {
+     $reader=[IO.StreamReader]::new($e.Open())
+     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+   }
+   $original=$headers | Where-Object { $_ -match 'Logo' }
+   if (!$original -or $original -notmatch '<w:tab\\s*/>' -or $original -notmatch '<w:drawing') { throw 'Lost header content' }
+   $changed=$headers | Where-Object { $_ -match 'Changed' }
+   if (!$changed -or $changed -match '<w:jc w:val="center"') { throw 'Wrong header alignment' }
+ } finally { $zip.Dispose() }
+ `)
+ execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',verify])
  console.log('PASS',suite,dir)
 } finally {
  try { await call('close',{save:true}) } catch {}

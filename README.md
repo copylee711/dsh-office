@@ -124,6 +124,13 @@ AI 只有在调用保存时才写入文件，不会替你关闭文档。
 
 含已有脚注的段落禁止整段 `set_text`，请用不跨过脚注引用标记的局部 `replace_text`；明确删除正文范围的 `delete_range` 会连同其中的脚注一起删除，并报告数量。
 
+## Word 分节、页眉与目录
+
+- 用 `section_break {para: 8, expect: "第一章", kind: "nextPage"}` 在第 8 段前分节。也支持 `continuous`、`oddPage` 和 `evenPage`。分节后重新读取段号，再用 `page_numbers {section: 2, start: 1}` 从第 2 节重新编号。
+- `office_read` 标出分页、段前分页和分节位置。`expect` 只填原文，忽略标记。`statistics: true` 返回 Word 统计的字数和不含空格的字符数，默认统计全文，可用 `from` 和 `count` 指定段落范围。
+- `header {text: "报告", section: 2, headerType: "primary"}` 默认使用第 1 节主页眉，可选已启用的首页 (`first`) 或偶数页 (`even`) 页眉。默认保留对齐，可指定 `align` 为 `left`、`center` 或 `right`。复杂页眉默认拒绝修改，确认可以丢弃原有图片、域、制表符等内容后才使用 `replace: true`。指定节会断开与上一节的链接，后续仍链接的节会继承修改。
+- 写好标题再用 `insert_toc` 插入目录。已有目录时使用 `update_fields` 刷新。未保存时预览可能空白或过时，可先读取正文，保存后再核对图片。
+
 ## 原生批注
 
 用 `insert_comment {para, expect, text, find?, occurrence?}` 在 Word 正文插入批注。省略 `find` 时批注锚定整段；提供 `find` 时锚定匹配文字，可用 `occurrence` 选择第几次出现。用 `office_read {comments:true, full:true}` 读取全部批注；编辑和删除分别用 `edit_comment {comment, expect, text?}` 与 `delete_comment {comment, expect}`。`comment` 是读取结果中的集合序号，`expect` 必须是批注原文开头，用于避免对已变更的批注误操作。
@@ -174,6 +181,7 @@ pnpm install
 pnpm run typecheck
 pnpm test
 pnpm run build
+node scripts/comments-smoke.mjs      # Word 批注、分节、页眉保护和目录验收
 node scripts/office-smoke.mjs        # 真实 Office：只操作脚本自己在临时目录里新建的文档
 node scripts/office-smoke.mjs --wps  # 同样的步骤，在 WPS Office 里
 node scripts/footnotes-smoke.mjs       # 原生脚注、公式、保存重开及跨页/跨节编号验收

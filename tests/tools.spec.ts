@@ -286,9 +286,10 @@ describe('office tools', () => {
       if (cmd !== 'render') return null
       if (++page > 2) throw new Error('There is no page 3 (the document has 2).')
       writeFileSync(String(args.out), 'png')
-      return { what: `page ${page} of 2`, width: 10, height: 20 }
+      return { what: `page ${page} of 2`, unsaved: true, width: 10, height: 20 }
     })
     const result = await run('office_render', { doc: 'a.docx', page: 1, to: 4 }).catch(error => ({ text: String(error) }))
+    expect(result.text.match(/Unsaved Word changes/g)).toHaveLength(1)
     // Once the first picture says how many pages there are, pages past the end are not asked for.
     expect(calls.map(call => call.args.page)).toEqual([1, 2])
     expect(result.text).toMatch(/page 1 of 2[\s\S]*page 2 of 2/)

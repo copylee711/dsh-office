@@ -13,10 +13,10 @@ export const appName = (on: { app: AppKind; suite?: string }): string => (on.sui
 export interface DocInfo { app: AppKind; suite?: string; name: string; path: string | null; saved: boolean; active: boolean; readOnly?: boolean; how?: 'attached' | 'opened' | 'created'; background?: boolean }
 export interface AppStatus { app: AppKind; suite?: string; installed: boolean; running: boolean; version?: string; error?: string; documents: DocInfo[] }
 
-export interface WordItem { i: number; text?: string; style?: string; level?: number; to?: number; table?: number; size?: string; open?: boolean; inTable?: boolean }
+export interface WordItem { pageBreak?: boolean; pageBreakBefore?: boolean; sectionBreak?: number; i: number; text?: string; style?: string; level?: number; to?: number; table?: number; size?: string; open?: boolean; inTable?: boolean }
 export interface WordFootnote { i: number; label: string | null; numberStyle: number; para: number; offset: number; page: number; section: number; text: string }
 export interface WordComment { i: number; para: number; page: number; section: number; text: string; author?: string; initials?: string; scope?: string }
-export interface WordRead { paragraphs: number; tables: number; pages?: number; from?: number; items?: WordItem[]; footnotes?: WordFootnote[]; comments?: WordComment[]; more?: string; table?: number; cells?: Array<Array<string | null>> }
+export interface WordRead { sections?: number; statistics?: { from: number; to: number; words: number; characters: number }; paragraphs: number; tables: number; pages?: number; from?: number; items?: WordItem[]; footnotes?: WordFootnote[]; comments?: WordComment[]; more?: string; table?: number; cells?: Array<Array<string | null>> }
 export interface ExcelRead { sheets: Array<{ name: string; used: string; charts?: number }>; sheet: string; range: string; values: unknown[][]; formulas?: Array<{ cell: string; formula: string }>; clipped?: string; objects?: string[]; profile?: string[] }
 export interface PptRead { slides: number; width: number; height: number; items: Array<{ slide: number; layout?: string; plain?: number; shapes: Array<{ name: string; id?: number; type: string; box: number[]; text?: string }> }> }
 export interface EditResult { done: string[]; total: number; failed?: { index: number; op: string; error: string; code: string } }
@@ -51,15 +51,18 @@ export function formatWord(read: WordRead): string {
     return [`Table ${read.table} (${read.cells.length} rows):`, ...read.cells.map((row, index) => `${index + 1}: ${row.map(cell => cell ?? '(merged)').join(' | ')}`), ...notes, ...comments].join('\n')
   }
   const head = `${read.paragraphs} paragraphs, ${read.tables} table(s)${read.pages === undefined ? '' : `, ${read.pages} page(s)`}.`
+  const stats = read.statistics
+  const summary = stats ? [`Paragraphs ${stats.from}–${stats.to}: ${stats.words} words, ${stats.characters} characters excluding spaces.`] : []
   const lines = (read.items ?? []).map(item => {
     if (item.size !== undefined) {
       const name = item.table === undefined ? 'table inside a cell' : `table ${item.table}`
       return `${item.i}–${item.to} [${name}, ${item.size}]${item.open ? ' holds the text below; write inside it by paragraph number:' : ''}`
     }
     const tag = item.level !== undefined ? `H${item.level}` : item.style !== undefined && !BODY_STYLES.has(item.style.toLowerCase()) ? item.style : ''
-    return `${item.inTable ? '  ' : ''}${item.i}${tag ? ` [${tag}]` : ''} ${item.text ? item.text : '(empty)'}`
+    const marks = [item.pageBreakBefore && '[page break before]', item.pageBreak && '[page break]', item.sectionBreak && `[section break → section ${item.sectionBreak}]`].filter(Boolean).join(' ')
+    return `${item.inTable ? '  ' : ''}${item.i}${tag ? ` [${tag}]` : ''} ${[item.text, marks].filter(Boolean).join(' ') || '(empty)'}`
   })
-  return [head, ...lines, ...(read.more ? [read.more] : []), ...notes, ...comments].join('\n')
+  return [read.sections ? `${head} ${read.sections} section(s).` : head, ...summary, ...lines, ...(read.more ? [read.more] : []), ...notes, ...comments].join('\n')
 }
 
 const cell = (value: unknown): string => value === null || value === undefined ? '' : String(value)

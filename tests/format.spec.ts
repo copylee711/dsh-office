@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { formatEdit, formatExcel, formatPpt, formatStatus, formatWord } from '../src/format.js'
 
 describe('what the model reads', () => {
+  it('distinguishes Word breaks from empty paragraphs and keeps marks out of anchors', () => {
+    const text = formatWord({
+      paragraphs: 3, tables: 0, sections: 2,
+      statistics: { from: 2, to: 3, words: 12, characters: 24 },
+      items: [{ i: 1, sectionBreak: 2 }, { i: 2, text: 'Title', pageBreakBefore: true }, { i: 3, pageBreak: true }],
+    })
+    expect(text).toContain('Paragraphs 2–3: 12 words, 24 characters excluding spaces.')
+    expect(text).toContain('1 [section break → section 2]')
+    expect(text).toContain('2 Title [page break before]')
+    expect(text).toContain('3 [page break]')
+    expect(text).not.toContain('(empty)')
+  })
   it('lists a Word document as numbered paragraphs with headings and tables', () => {
     const text = formatWord({
       paragraphs: 15, tables: 1, pages: 1, from: 1,

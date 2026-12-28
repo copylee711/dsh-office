@@ -2478,6 +2478,16 @@ static class Program
         Dictionary<string, object> result = new Dictionary<string, object>();
         int total = (int)doc.Paragraphs.Count, tables = (int)doc.Tables.Count;
         result["paragraphs"] = total;
+        result["sections"] = (int)doc.Sections.Count;
+        if (a.Flag("statistics", false))
+        {
+            int start = a.Int("from", 1);
+            int length = a.Int("count", total);
+            if (start < 1 || start > total || length < 1 || a.Has("table")) throw new Fail("BAD_ARGS", "Statistics require a valid paragraph range.");
+            int end = start + Math.Min(length, total - start + 1) - 1;
+            dynamic span = doc.Range(doc.Paragraphs[start].Range.Start, doc.Paragraphs[end].Range.End);
+            result["statistics"] = new { from = start, to = end, words = (int)span.ComputeStatistics(0), characters = (int)span.ComputeStatistics(3) };
+        }
         result["tables"] = tables;
         try { result["pages"] = (int)doc.ComputeStatistics(2); } catch (COMException) { }
         if (a.Has("table"))
@@ -2520,6 +2530,14 @@ static class Program
             {
                 Dictionary<string, object> item = new Dictionary<string, object>();
                 string text = MarkNotes(doc, p.Range);
+                if (Truthy(p.Range.ParagraphFormat.PageBreakBefore)) item["pageBreakBefore"] = true;
+                if (((string)p.Range.Text ?? "").Contains("\f"))
+                {
+                    int endPos = (int)p.Range.End;
+                    if (endPos < (int)doc.Content.End && (int)doc.Range(endPos, endPos).Sections[1].Range.Start == endPos)
+                        item["sectionBreak"] = (int)doc.Range(endPos, endPos).Sections[1].Index;
+                    else item["pageBreak"] = true;
+                }
                 item["i"] = i;
                 item["text"] = full ? text : Clip(text, 100);
                 string style = null;
@@ -3555,20 +3573,25 @@ static class Program
         if (type == "page_setup") return PageSetup(doc, op);
         if (type == "page_numbers") return PageNumbers(doc, op);
         if (type == "insert_toc") return Toc(doc, op);
+        if (type == "section_break")
+        {
+            string kind = op.Str("kind", "nextPage");
+            int code = kind == "nextPage" ? 2 : kind == "continuous" ? 3 : kind == "evenPage" ? 4 : kind == "oddPage" ? 5 : 0;
+            if (code == 0) throw new Fail("BAD_ARGS", "Use nextPage, continuous, evenPage or oddPage.");
+            dynamic p = Para(doc, op.Int("para", 0), op.Need("expect"));
+            dynamic at = p.Range.Duplicate;
+            if (Truthy(at.Information[12])) throw new Fail("BAD_ARGS", "Insert the section break outside tables.");
+            at.Collapse(1);
+            at.InsertBreak(code);
+            return kind + " section break inserted before the paragraph. Reread paragraph numbers.";
+        }
         if (type == "page_break")
         {
             dynamic p = Para(doc, op.Int("para", 0), op.Str("expect", null));
             p.Range.ParagraphFormat.PageBreakBefore = op.Flag("on", true) ? -1 : 0;
             return "paragraph " + op.Int("para", 0) + " now starts a new page";
         }
-        if (type == "header")
-        {
-            dynamic header = doc.Sections[1].Headers[1].Range;
-            header.Text = Lines(op.Raw("text") ?? "");
-            header.ParagraphFormat.Alignment = 1;
-            if (op.Has("size")) header.Font.Size = (float)op.Num("size", 9);
-            return "page header set";
-        }
+        if (type == "header") return Header(doc, op);
         if (type == "fill_gaps")
         {
             // Gaps first: text brought up before a figure changes where the tables after it fall.
@@ -3754,7 +3777,7 @@ static class Program
                 try { target = (string)link.SubAddress; } catch (Exception) { }
                 if (target != null && target.StartsWith("cite_", StringComparison.Ordinal)) return "";
             }
-            return "(NOTE the reference list has " + entries + " entries but the text cites none of them: put \\cite{n} — or [n] — where each source is used, e.g. with replace_text)";
+            return "(Optional: " + entries + " standalone references. Add [n] in the body only if inline citations are wanted.)";
         }
         catch (COMException) { return ""; }
     }
@@ -4247,17 +4270,64 @@ static class Program
         return "diagram inserted: " + drawn + " node(s), " + ways.Count + " connector(s), " + Math.Round(width * scale) + " x " + Math.Round(height * scale) + " pt" + (scale < 0.999 ? " (scaled to " + Math.Round(scale * 100) + "% to fit the page: fewer columns, or a smaller cellWidth, keeps the text at its size)" : "") + ". Look at it with office_render: text that does not fit its box needs a wider node (nodeWidth, or width on the node) or shorter words";
     }
 
+    static dynamic TargetSection(dynamic doc, Bag op)
+    {
+        int n = op.Int("section", 1);
+        if (n < 1 || n > (int)doc.Sections.Count) throw new Fail("BAD_ARGS", "No such section: " + n);
+        return doc.Sections[n];
+    }
+
+    static string Header(dynamic doc, Bag op)
+    {
+        dynamic section = TargetSection(doc, op);
+        string kind = op.Str("headerType", "primary"), align = op.Str("align", null);
+        int index = kind == "primary" ? 1 : kind == "first" ? 2 : kind == "even" ? 3 : 0;
+        if (index == 0) throw new Fail("BAD_ARGS", "headerType must be primary, first or even.");
+        if (align != null && align != "left" && align != "center" && align != "right") throw new Fail("BAD_ARGS", "Use left, center or right.");
+        string text = Lines(op.Need("text"));
+        bool replace = op.Flag("replace", false);
+        dynamic header = section.Headers[index];
+        if (index != 1 && !Truthy(header.Exists)) throw new Fail("BAD_ARGS", "This header is disabled in the selected section.");
+        dynamic range = header.Range.Duplicate;
+        if (!replace)
+        {
+            // Keep the terminal paragraph mark and all formatting attached to it.
+            if ((int)range.Fields.Count > 0 || (int)range.Tables.Count > 0 || (int)range.InlineShapes.Count > 0 ||
+                (int)header.Shapes.Count > 0 || (int)range.Paragraphs.Count > 1 || ((string)range.Text ?? "").Contains("\t") ||
+                (int)range.ContentControls.Count > 0)
+                throw new Fail("COMPLEX_HEADER", "Header contains objects, fields, tabs or structured content. Left unchanged. Only use replace:true to discard the entire header.");
+        }
+        if ((int)section.Index > 1 && Truthy(header.LinkToPrevious)) header.LinkToPrevious = false;
+        range = header.Range.Duplicate;
+        if (!replace) range.End = (int)range.End - 1;
+        range.Text = text;
+        if (align != null) header.Range.ParagraphFormat.Alignment = align == "left" ? 0 : align == "right" ? 2 : 1;
+        if (op.Has("size")) header.Range.Font.Size = (float)op.Num("size", 9);
+        return "section " + (int)section.Index + " " + kind + " header " + (replace ? "replaced" : "text set") + " (following linked headers inherit this change)";
+    }
+
     static string PageNumbers(dynamic doc, Bag op)
     {
         string align = op.Str("align", "center");
-        dynamic numbers = doc.Sections[1].Footers[1].PageNumbers;
-        numbers.Add(align == "left" ? 0 : align == "right" ? 2 : 1, op.Flag("firstPage", true));
+        dynamic section = TargetSection(doc, op);
+        dynamic footer = section.Footers[1];
+        if ((int)section.Index > 1 && Truthy(footer.LinkToPrevious)) footer.LinkToPrevious = false;
+        dynamic numbers = footer.PageNumbers;
+        if ((int)numbers.Count == 0) numbers.Add(align == "left" ? 0 : align == "right" ? 2 : 1, op.Flag("firstPage", true));
         if (op.Has("start")) { numbers.RestartNumberingAtSection = true; numbers.StartingNumber = op.Int("start", 1); }
-        return "page numbers added to the footer";
+        return "page numbers set in section " + (int)section.Index + " footer";
     }
 
     static string Toc(dynamic doc, Bag op)
     {
+        if ((int)doc.TablesOfContents.Count > 0) throw new Fail("TOC_EXISTS", "A table of contents already exists. Use update_fields to refresh it.");
+        int levels = Math.Max(1, Math.Min(9, op.Int("levels", 3)));
+        bool found = false;
+        foreach (dynamic heading in doc.Paragraphs)
+        {
+            if ((int)heading.OutlineLevel <= levels && !string.IsNullOrWhiteSpace(Clean((string)heading.Range.Text))) { found = true; break; }
+        }
+        if (!found) throw new Fail("NO_HEADINGS", "Add headings at levels 1 to " + levels + " before inserting a table of contents.");
         dynamic p = NewParagraph(doc, op);
         Plain(p, "Normal");
         if (op.Has("title"))
@@ -4269,7 +4339,7 @@ static class Program
             Plain(p, "Normal");
         }
         Follow(doc, p.Range);
-        doc.TablesOfContents.Add(Range: p.Range, UseHeadingStyles: true, UpperHeadingLevel: 1, LowerHeadingLevel: Math.Max(1, Math.Min(9, op.Int("levels", 3))));
+        doc.TablesOfContents.Add(Range: p.Range, UseHeadingStyles: true, UpperHeadingLevel: 1, LowerHeadingLevel: levels, UseOutlineLevels: true);
         return "table of contents inserted (it is refreshed on every save)";
     }
 
@@ -9983,6 +10053,7 @@ static class Program
         }
         Dictionary<string, object> result = new Dictionary<string, object>();
         result["what"] = (kind == "word" ? "pages " : "slides ") + first + "–" + last + " of " + total;
+        if (kind == "word" && !Truthy(doc.Saved)) result["unsaved"] = true;
         result["first"] = first; result["last"] = last; result["total"] = total;
         result["path"] = path;
         using (Image saved = Image.FromFile(path)) { result["width"] = saved.Width; result["height"] = saved.Height; }
@@ -10033,6 +10104,7 @@ static class Program
                 }
             }
             result["what"] = "page " + page + " of " + total;
+            if (!Truthy(doc.Saved)) result["unsaved"] = true;
         }
         else
         {

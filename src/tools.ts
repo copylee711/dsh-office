@@ -96,6 +96,7 @@ const fileName = (doc: string | undefined): string => (doc ?? '').split(/[\\/]/)
 const DOC = { type: 'string', description: 'The open document: its full path or its window name (e.g. report.docx). Default: the document you last opened or worked on.' } as const
 const APP = { type: 'string', enum: ['word', 'excel', 'ppt'], description: 'Only to pick the active document of another app, or when doc has no extension.' } as const
 
+const UNSAVED = 'Unsaved Word changes: the preview may be blank or stale. Verify with office_read and render again after saving.'
 const SILENT = `Silent mode is on (the user chose it in the settings): the document is open in the background, with no window, and the user is not watching. Work as usual — office_edit, office_render to look at the result, office_save — only unseen. When you stop, what was opened in the background is saved and closed by itself; say in your answer where the file is.
 - Excel data work may use Python here when that is quicker (pandas / openpyxl for cleaning, joining and aggregating large tables): run it on the file on disk while the workbook is NOT open in Excel (before office_open, or after office_close), or compute in Python and put the results in with write_range. Charts, number formats, conditional formats and layout still go through office_edit, which lets Excel itself draw them. Word and PowerPoint documents are always built with office_edit: file libraries lose their layout.
 - Look at the result with office_render before you finish, exactly as otherwise: nobody else sees it until it is done.
@@ -134,7 +135,7 @@ Formulas: write LaTeX between dollar signs in any text (paragraphs, table cells,
 - style_format {style, font?, latinFont?, size?, bold?, italic?, color?, align?, indentChars?, firstLineIndent?, spaceBefore?, spaceAfter?, lineSpacing? (1.5 | "20pt" | "at least 20pt"), pageBreakBefore?, numbering?: false} — change what a style looks like everywhere it is used (e.g. Heading 1 in 黑体 三号 without automatic numbers; Normal in 宋体 小四, 1.5 lines, 2-character first-line indent). Set the styles first, then write; this replaces fiddling with Word's style dialogs.
 - fill_gaps {} — where a figure or table did not fit under the text before it and went to the next page, leaving the foot of that page empty, the paragraphs that follow it are brought before it (as a typesetter would); and a table from which the page break cut off a single row (its last row alone on the next page, or just its header and one row at the foot of the first) gets its rows together again. Run it once the document is written, before the final look.
 - Figures you draw yourself (matplotlib etc.): draw each for the width it will have on the page (a full-width figure is about 6 in wide: figsize=(6, 3.6)), with type of 9–10.5 pt at that size, so it is not shrunk; one idea per figure rather than several panels in a row; leave room so labels, legends and lines do not overlap (constrained layout; look at the picture before you insert it); save as .svg (vector, stays sharp; set svg.fonttype to "path" for Chinese labels) or as .png at 300 dpi. Insert without "width" (it then keeps the size it was drawn at) or with the width it was drawn for. If the result says a figure is shown much smaller than it was drawn, draw it again for that size.
-- page_setup {paper?: A4|A3|B5|Letter, orientation?, top?, bottom?, left?, right?} (margins in cm); page_numbers {align?, start?}; header {text}; page_break {para, expect} (that paragraph starts a new page); insert_toc {title?, levels?, para?, where?}; update_fields {}`,
+- page_setup {paper?: A4|A3|B5|Letter, orientation?, top?, bottom?, left?, right?} (margins in cm); page_numbers {section?, align?, start?}; header {text, section?, headerType?: primary|first|even, align?: left|center|right, size?, replace?} preserves alignment by default. Complex headers refuse edits unless replace:true explicitly discards content. Editing a linked section detaches it from the preceding one. Following linked sections inherit changes. section_break {para, expect, kind?: nextPage|continuous|evenPage|oddPage} before paragraph; page_break {para, expect} (that paragraph starts a new page); insert_toc {title?, levels?, para?, where?} once after creating headings, refresh with update_fields; update_fields {}`,
   excel: `Excel ops. sheet = sheet name (default: the active sheet). A range may name its sheet: "产品表!A1:E13". Where an op takes "range" for a block of data and you leave it out, it means everything filled on the sheet, the first row being the headers; a column is named by its header ("金额"), or by its letter.
 Reading: office_read shows the first 60 rows; for a longer table it adds a profile of every column (kinds of values, min / median / max, the distinct values with counts, and what looks wrong: stray spaces, numbers or dates written as text, mixed kinds, far-off values, empty and repeated rows). Work from the profile, do not page through thousands of rows; office_read {profile: true, range?} gives it for any block. Dates are shown as dates.
 - write_range {range: top-left cell, values:[[..],..]} — a string starting with "=" is a formula; also takes the format_range fields.
@@ -247,7 +248,8 @@ export function createTools(host: ToolHost): ToolDefinition[] {
       const out = join(folder, `render-${process.pid}-${Date.now()}-${number}.png`)
       try {
         const which = on.app === 'word' ? { page: number } : on.app === 'ppt' ? { slide: number } : {}
-        const result = await helper.call<{ what: string; width: number; height: number }>('render', { ...on, ...extra, ...which, out, width }, 50_000)
+        const result = await helper.call<{ unsaved?: boolean; what: string; width: number; height: number }>('render', { ...on, ...extra, ...which, out, width }, 50_000)
+        if (result.unsaved && !lines.includes(UNSAVED)) lines.push(UNSAVED)
         images.push(toJson(await host.saveImage(await readFile(out), `${on.app}-${result.what.replace(/[^\w一-龥]+/g, '-')}.png`)))
         lines.push(`${APP_NAMES[on.app]} ${result.what}, ${result.width}×${result.height}.`)
         const of = / of (\d+)$/.exec(result.what)
@@ -275,8 +277,9 @@ export function createTools(host: ToolHost): ToolDefinition[] {
     for (let from = 1; from <= Math.min(total, 18); from += 6) {
       const out = join(folder, `sheet-${process.pid}-${Date.now()}-${from}.png`)
       try {
-        const result = await helper.call<{ what: string; total: number; width: number; height: number }>('render', { ...on, sheet: true, from, to: from + 5, out, width: 640 }, 110_000)
+        const result = await helper.call<{ unsaved?: boolean; what: string; total: number; width: number; height: number }>('render', { ...on, sheet: true, from, to: from + 5, out, width: 640 }, 110_000)
         total = result.total
+        if (result.unsaved && !lines.includes(UNSAVED)) lines.push(UNSAVED)
         images.push(toJson(await host.saveImage(await readFile(out), `${on.app}-overview-${from}.png`)))
         lines.push(`${APP_NAMES[on.app]} ${result.what}, tiled in one picture.`)
       } finally {
@@ -366,6 +369,7 @@ export function createTools(host: ToolHost): ToolDefinition[] {
       count: { type: 'integer', description: 'Word: how many paragraphs (default 120, max 400).' },
       full: { type: 'boolean', description: 'Word / PowerPoint: full text instead of the first 100 / 200 characters of each paragraph / shape.' },
       footnotes: { type: 'boolean', description: 'Word: include every native footnote, independent of the body paragraph range. Default: only notes anchored in the paragraphs read. Use full:true for complete note text.' },
+      statistics: { type: 'boolean', description: 'Word word and character counts for the whole document or from/count paragraphs (independent of the display limit).' },
       comments: { type: 'boolean', description: 'Word: include every native comment, independent of the body paragraph range. Default: only comments anchored in the paragraphs read. Use full:true for complete comment text.' },
       table: { type: 'integer', description: 'Word: read the cells of table N.' },
       sheet: { type: 'string', description: 'Excel: sheet name.' },
@@ -438,7 +442,7 @@ export function createTools(host: ToolHost): ToolDefinition[] {
 
   tools.push(defineTool({
     name: 'office_render',
-    description: 'Get a picture of how the open document really looks: a Word page, a PowerPoint slide (with "to": up to 4 in a row), an Excel range (default: the used range), or with overview: true the whole document tiled into one picture. Use it on every page you changed before you finish: it shows what office_read cannot, such as content that landed outside its frame, a table that is too wide, text that overflows. It pictures the document as Word itself lays it out, unsaved changes included, with the window in the background.',
+    description: 'Get a picture of how the open document really looks: a Word page, a PowerPoint slide (with "to": up to 4 in a row), an Excel range (default: the used range), or with overview: true the whole document tiled into one picture. Use it on every page you changed before you finish: it shows what office_read cannot, such as content that landed outside its frame, a table that is too wide, text that overflows. Unsaved Word previews can be blank or stale. Verify after saving.',
     parameters: {
       doc: DOC,
       app: APP,
@@ -462,7 +466,7 @@ export function createTools(host: ToolHost): ToolDefinition[] {
       if (!await host.vision(exec)) return { text: 'The current model cannot view images; check the result with office_read instead.' }
       if (input.overview === true && kind !== 'excel') {
         const all = await overview(on)
-        unseen.delete(keyOf(on))
+        if (!all.lines.includes(UNSAVED)) unseen.delete(keyOf(on))
         const [image, ...more] = all.images
         return { text: all.lines.join('\n'), ...(image === undefined ? {} : { image }), ...(more.length ? { more } : {}) }
       }
@@ -470,7 +474,7 @@ export function createTools(host: ToolHost): ToolDefinition[] {
       const first = kind === 'word' ? input.page ?? 1 : kind === 'ppt' ? input.slide! : 0
       const last = kind === 'excel' || to === undefined ? first : Math.min(Math.max(to, first), first + 3)
       const { lines, images } = await picture(on, first, last, rest, host.settings().renderWidth)
-      unseen.delete(keyOf(on))
+      if (!lines.includes(UNSAVED)) unseen.delete(keyOf(on))
       const [image, ...more] = images
       return { text: lines.join('\n'), ...(image === undefined ? {} : { image }), ...(more.length ? { more } : {}) }
     },
