@@ -1,0 +1,93 @@
+// Native Word comment acceptance. Only creates documents in its own temp folder.
+// node scripts/comments-smoke.mjs [--wps]
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import assert from 'node:assert/strict'
+
+const suite = process.argv.includes('--wps') ? 'wps' : 'microsoft'
+const dir = mkdtempSync(join(tmpdir(), `dsh-comments-${suite}-`))
+const doc = join(dir, 'acceptance.docx')
+const exe = join(dir, 'helper.exe')
+const refs = ['System', 'System.Core', 'Microsoft.CSharp', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions']
+execFileSync('C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe', ['-nologo', '-debug:pdbonly', '-target:exe', `-out:${exe}`, ...refs.map(r => `-r:${r}.dll`), resolve('helper/OfficeHelper.cs')])
+const seed = join(dir, 'seed.ps1')
+writeFileSync(seed, `
+$ErrorActionPreference='Stop'
+$app=New-Object -ComObject '${suite === 'wps' ? 'kwps.Application' : 'Word.Application'}'
+$d=$null
+try {
+ $d=$app.Documents.Add()
+ $d.Content.Text="Anchor one, repeat first, repeat second." + [Environment]::NewLine + "Anchor two." + [Environment]::NewLine
+ $d.SaveAs2('${doc.replaceAll("'", "''")}',16)
+} finally { if($d){$d.Close(0)}; ${suite === 'microsoft' ? 'try {$app.Quit()} catch {}' : ''} }
+`, 'utf8')
+execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', seed], { timeout: 60000 })
+const child = spawn(exe, [], { env: { ...process.env, DSH_OFFICE_SUITE: suite, DSH_OFFICE_DEBUG: '1' }, windowsHide: true })
+let buffer = '', next = 0, ready
+const pending = new Map(), started = new Promise(r => { ready = r })
+const call = (cmd, args = {}) => new Promise((resolveCall, reject) => {
+ const id = ++next, timer = setTimeout(() => { pending.delete(id); reject(Error(`timeout: ${cmd}`)) }, 90000)
+ pending.set(id, reply => { clearTimeout(timer); pending.delete(id); reply.ok ? resolveCall(reply.result) : reject(Error(JSON.stringify(reply))) })
+ child.stdin.write(JSON.stringify({ cmd, doc, ...args, id }) + '\n')
+})
+child.stdout.on('data', b => {
+ buffer += b
+ for (let i; (i = buffer.indexOf('\n')) >= 0;) {
+  const line = buffer.slice(0, i); buffer = buffer.slice(i + 1)
+  if (!line.trim()) continue
+  const reply = JSON.parse(line)
+  if (reply.event === 'ready') ready()
+  else pending.get(reply.id)?.(reply)
+ }
+})
+child.stderr.on('data', b => process.stderr.write(b))
+const edit = async (...ops) => {
+ const result = await call('edit', {ops, typing:false, follow:false, card:false})
+ assert.equal(result.failed, undefined, JSON.stringify(result))
+ assert.ok(result.done.every(s => !s.includes('IGNORED')), JSON.stringify(result))
+ return result
+}
+const read = (extra = {}) => call('read', {full:true, ...extra})
+const failure = async (code, ...ops) => {
+ const result = await call('edit', {ops})
+ assert.equal(result.failed?.code, code, JSON.stringify(result))
+}
+try {
+ await started
+ await call('open', { path:doc, show:false })
+ let r = await read()
+ assert.deepEqual(r.comments, [])
+ await edit({op:'insert_comment',para:1,expect:'Anchor one',find:'repeat',occurrence:2,text:'First comment.'})
+ r = await read()
+ assert.equal(r.comments.length, 1)
+ assert.equal(r.comments[0].text, 'First comment.')
+ assert.equal(r.comments[0].scope.trim(), 'repeat')
+ assert.equal(r.comments[0].para, 1)
+ const all = await read({from:2,count:1,comments:true})
+ assert.equal(all.comments.length, 1, 'comments:true returns comments outside the paragraph window')
+ await failure('ANCHOR_MISMATCH',{op:'edit_comment',comment:1,expect:'wrong',text:'should not apply'})
+ await edit({op:'edit_comment',comment:1,expect:'First comment.',text:'Edited comment.'})
+ r = await read({comments:true})
+ assert.equal(r.comments[0].text, 'Edited comment.')
+ await edit({op:'insert_comment',para:2,expect:'Anchor two.',text:'Whole paragraph comment.'})
+ r = await read({comments:true})
+ assert.equal(r.comments.length, 2)
+ assert.equal(r.comments[1].scope.trim(), 'Anchor two.')
+ await call('save')
+ await call('close',{save:true})
+ await call('open',{path:doc,show:false})
+ r = await read({comments:true})
+ assert.equal(r.comments.length, 2)
+ assert.equal(r.comments[0].text, 'Edited comment.')
+ await edit({op:'delete_comment',comment:1,expect:'Edited comment.'})
+ r = await read({comments:true})
+ assert.equal(r.comments.length, 1)
+ assert.equal(r.comments[0].text, 'Whole paragraph comment.')
+ await call('save')
+ console.log('PASS',suite,dir)
+} finally {
+ try { await call('close',{save:true}) } catch {}
+ child.stdin.end()
+}
