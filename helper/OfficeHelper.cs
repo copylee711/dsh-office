@@ -2302,6 +2302,7 @@ static class Program
         if (op.Raw("expect") == null) throw new Fail("BAD_ARGS", "Comment edits need expect: the first words of the comment as last read.");
         dynamic comment = doc.Comments[index];
         string actual = CommentText(comment), expect = op.Str("expect", "");
+        if (string.IsNullOrWhiteSpace(expect)) throw new Fail("BAD_ARGS", "Use a nonempty comment prefix.");
         if (!actual.StartsWith(expect, StringComparison.Ordinal)) throw new Fail("ANCHOR_MISMATCH", "Comment " + index + " no longer starts with expect. Read comments again.");
         return comment;
     }
@@ -2311,12 +2312,6 @@ static class Program
         dynamic body = comment.Range.Duplicate;
         body.Text = Lines(text);
         if (format != null) WordFormat(comment.Range, format);
-    }
-
-    /// The range a comment is attached to, as the text it covers.
-    static string CommentScope(dynamic comment)
-    {
-        try { return Clean((string)comment.Scope.Text); } catch (Exception) { return ""; }
     }
 
     static string CommentOp(dynamic doc, string type, Bag op)
@@ -2337,7 +2332,7 @@ static class Program
                 int end = (int)spot.End;
                 for (int i = 0; i < occurrence; i++)
                 {
-                    if (!(bool)spot.Find.Execute(FindText: find.Replace("^", "^^"), MatchCase: true, MatchWildcards: false, Forward: true, Wrap: 0)) throw new Fail("NOT_FOUND", "The requested occurrence was not found in this paragraph.");
+                    if ((int)spot.Start >= end || !(bool)spot.Find.Execute(FindText: find.Replace("^", "^^"), MatchCase: true, MatchWholeWord: false, MatchWildcards: false, MatchSoundsLike: false, MatchAllWordForms: false, Forward: true, Wrap: 0) || (int)spot.End > end) throw new Fail("NOT_FOUND", "The requested occurrence was not found in this paragraph.");
                     if (i + 1 < occurrence) spot.SetRange((int)spot.End, end);
                 }
             }
@@ -2376,7 +2371,7 @@ static class Program
             try { anchor = comment.Scope; } catch (COMException) { }
             if (anchor != null)
             {
-                try { para = (int)doc.Range(0, (int)anchor.Start).Paragraphs.Count; } catch (COMException) { }
+                try { para = (int)doc.Range(0, (int)anchor.Start + 1).Paragraphs.Count; } catch (COMException) { }
                 try { page = (int)anchor.Information[3]; } catch (COMException) { }
                 try { section = (int)anchor.Information[2]; } catch (COMException) { }
                 try { scope = Clean((string)anchor.Text); } catch (COMException) { }
