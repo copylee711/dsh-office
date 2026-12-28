@@ -139,6 +139,8 @@ AI 只有在调用保存时才写入文件，不会替你关闭文档。
 
 设置 → Office。每项改动自动保存。
 
+DS Bot 桌面版使用宿主的 DSH Web 兼容层加载这个设置页。[v0.4.15 的加载器](https://github.com/Fei-Craft/DS-Bot/blob/v0.4.15/app/engine/ui-plugins.js#L91-L113) 已支持本插件的 `dsh.client` 和 `./client` 入口。若在 0.4.6 看不到设置页，请先升级宿主。文档预览图由 `office_render` 返回，插件没有单独的预览侧栏。
+
 | 设置 | 默认 | 说明 |
 |---|---|---|
 | 办公套件 | 自动 | 新打开的文件用哪个软件：自动（装了微软 Office 就用它，否则用 WPS）、微软 Office、WPS Office。已经打开着的文档始终在它所在的软件里修改 |

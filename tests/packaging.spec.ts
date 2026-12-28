@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm'
+import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { helperSourcePath } from '../src/helper-client.js'
@@ -26,6 +28,21 @@ describe('packaging', () => {
 const clientBundle = new URL('../lib/client.js', import.meta.url)
 
 describe('client bundle', () => {
+  it.skipIf(!existsSync(clientBundle))('exposes the Office settings slot through the DSH web client entry', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    expect(manifest.dsh.client.platform).toBe('web')
+    expect(manifest.exports['./client'].default).toBe('./lib/client.js')
+    const registrations: string[] = []
+    const slots = {
+      inject: (name: string, install: () => void) => { if (name === 'settings.section') install() },
+      register: (spec: { name: string; label(): string }) => registrations.push(spec.name + '/' + spec.label()),
+    }
+    const load = (mod: { factory(require: NodeRequire): { apply(ctx: unknown): void } }) => {
+      mod.factory(createRequire(import.meta.url)).apply({ slots, effect: () => {} })
+    }
+    runInNewContext(readFileSync(clientBundle, 'utf8'), { window: { __ModuleLoader__: { load } } })
+    expect(registrations).toEqual(['settings.section/Office'])
+  })
   it.skipIf(!existsSync(clientBundle))('registers under the package name', () => {
     expect(readFileSync(clientBundle, 'utf8').slice(0, 200)).toContain(`id: "${pkg.name}"`)
   })
