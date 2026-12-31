@@ -13,7 +13,8 @@ export const appName = (on: { app: AppKind; suite?: string }): string => (on.sui
 export interface DocInfo { app: AppKind; suite?: string; name: string; path: string | null; saved: boolean; active: boolean; readOnly?: boolean; how?: 'attached' | 'opened' | 'created'; background?: boolean }
 export interface AppStatus { app: AppKind; suite?: string; installed: boolean; running: boolean; version?: string; error?: string; documents: DocInfo[] }
 
-export interface WordItem { pageBreak?: boolean; pageBreakBefore?: boolean; sectionBreak?: number; i: number; text?: string; style?: string; level?: number; to?: number; table?: number; size?: string; open?: boolean; inTable?: boolean }
+export interface WordOleObject { kind: 'embedded' | 'linked'; progId: string; type?: string; display: 'content' | 'icon'; label?: string; name?: string }
+export interface WordItem { pageBreak?: boolean; pageBreakBefore?: boolean; sectionBreak?: number; i: number; text?: string; style?: string; level?: number; to?: number; table?: number; size?: string; open?: boolean; inTable?: boolean; objects?: WordOleObject[]; pictures?: number }
 export interface WordFootnote { i: number; label: string | null; numberStyle: number; para: number; offset: number; page: number; section: number; text: string }
 export interface WordComment { i: number; para: number; page: number; section: number; text: string; author?: string; initials?: string; scope?: string }
 export interface WordRead { sections?: number; statistics?: { from: number; to: number; words: number; characters: number }; paragraphs: number; tables: number; pages?: number; from?: number; items?: WordItem[]; footnotes?: WordFootnote[]; comments?: WordComment[]; more?: string; table?: number; cells?: Array<Array<string | null>> }
@@ -44,6 +45,12 @@ export function formatOpened(doc: DocInfo): string {
 
 const BODY_STYLES = new Set(['normal', '正文', 'body text'])
 
+const formatOleObject = (obj: WordOleObject): string => {
+  const parts = [obj.type ? `${obj.progId} (${obj.type})` : obj.progId, obj.display === 'icon' && obj.label ? `icon "${obj.label}"` : obj.display]
+  if (obj.name && obj.name !== obj.label) parts.push(`file "${obj.name}"`)
+  return `[${obj.kind} object: ${parts.join(', ')}]`
+}
+
 export function formatWord(read: WordRead): string {
   const notes = read.footnotes?.length ? ['Footnotes (i is the collection index, not the displayed number; edits need expect from the note text):', ...read.footnotes.map(note => `footnote ${note.i} [display ${note.label ?? `unavailable, number style ${note.numberStyle}`}; para ${note.para}, offset ${note.offset}, page ${note.page}, section ${note.section}] ${note.text}`)] : []
   const comments = read.comments?.length ? ['Comments (comment is the collection index; edits need expect from the comment text):', ...read.comments.map(comment => `comment ${comment.i} [para ${comment.para}, page ${comment.page}, section ${comment.section}${comment.author ? `, author ${comment.author}` : ''}${comment.scope ? `, on “${comment.scope}”` : ''}] ${comment.text}`)] : []
@@ -59,7 +66,11 @@ export function formatWord(read: WordRead): string {
       return `${item.i}–${item.to} [${name}, ${item.size}]${item.open ? ' holds the text below; write inside it by paragraph number:' : ''}`
     }
     const tag = item.level !== undefined ? `H${item.level}` : item.style !== undefined && !BODY_STYLES.has(item.style.toLowerCase()) ? item.style : ''
-    const marks = [item.pageBreakBefore && '[page break before]', item.pageBreak && '[page break]', item.sectionBreak && `[section break → section ${item.sectionBreak}]`].filter(Boolean).join(' ')
+    const shapes = [
+      ...(item.objects ?? []).map(formatOleObject),
+      item.pictures ? (item.pictures === 1 ? '[picture]' : `[${item.pictures} pictures]`) : '',
+    ]
+    const marks = [...shapes, item.pageBreakBefore && '[page break before]', item.pageBreak && '[page break]', item.sectionBreak && `[section break → section ${item.sectionBreak}]`].filter(Boolean).join(' ')
     return `${item.inTable ? '  ' : ''}${item.i}${tag ? ` [${tag}]` : ''} ${[item.text, marks].filter(Boolean).join(' ') || '(empty)'}`
   })
   return [read.sections ? `${head} ${read.sections} section(s).` : head, ...summary, ...lines, ...(read.more ? [read.more] : []), ...notes, ...comments].join('\n')

@@ -2473,6 +2473,314 @@ static class Program
         finally { if (reading) { try { doc.Windows[1].View.ReadingLayout = true; } catch (COMException) { } } }
     }
 
+    static readonly HashSet<string> BlockedObjectExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        ".exe", ".dll", ".com", ".bat", ".cmd", ".msi", ".msp", ".mst", ".scr", ".pif",
+        ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
+        ".cpl", ".reg", ".lnk", ".inf", ".jar", ".msc", ".ocx", ".sys", ".drv", ".scf",
+        ".url", ".chm", ".application", ".appref-ms", ".gadget", ".vb", ".sh", ".py", ".pyw", ".rb", ".pl",
+    };
+
+    /// Validates a file path for insert_object before touching Word: exists, is a regular file, and is not an executable/script.
+    static string ValidateObjectPath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Trim().Length == 0)
+            throw new Fail("BAD_ARGS", "Give \"path\": the local file to embed.");
+        string full;
+        try { full = Path.GetFullPath(path.Trim()); }
+        catch (Exception) { throw new Fail("BAD_ARGS", "Invalid file path \"" + path + "\"."); }
+        if (Directory.Exists(full))
+            throw new Fail("BAD_ARGS", "\"" + path + "\" is a directory, not a file.");
+        if (!File.Exists(full))
+            throw new Fail("BAD_ARGS", "File \"" + path + "\" does not exist.");
+        string ext = Path.GetExtension(full) ?? "";
+        if (ext.Length > 0 && BlockedObjectExts.Contains(ext))
+            throw new Fail("BAD_ARGS", "Refusing to embed executable or script file \"" + Path.GetFileName(full) + "\" (" + ext + ") for safety.");
+        return full;
+    }
+
+    static string ValidateObjectDisplay(string display)
+    {
+        string mode = (display ?? "content").Trim().ToLowerInvariant();
+        if (mode != "content" && mode != "icon")
+            throw new Fail("BAD_ARGS", "\"display\" must be \"content\" or \"icon\".");
+        return mode;
+    }
+
+    static string OleTypeLabel(string progId)
+    {
+        if (string.IsNullOrEmpty(progId)) return null;
+        string lower = progId.ToLowerInvariant();
+        if (lower.StartsWith("excel.sheet")) return "Excel worksheet";
+        if (lower.StartsWith("excel.chart")) return "Excel chart";
+        if (lower.StartsWith("word.document")) return "Word document";
+        if (lower.StartsWith("powerpoint.slide") || lower.StartsWith("powerpoint.show")) return "PowerPoint presentation";
+        if (lower.StartsWith("visio.drawing")) return "Visio drawing";
+        if (lower.StartsWith("acroexch.document") || lower.StartsWith("acrobat")) return "PDF document";
+        if (lower == "package") return "OLE package";
+        return null;
+    }
+
+    // WdInlineShapeType: 1 = EmbeddedOLEObject, 2 = LinkedOLEObject, 5 = EmbeddedOLEControlObject;
+    // 3 = Picture, 4 = LinkedPicture, 12 = Chart, 14 = LockedCanvas (insert_diagram), 15 = SmartArt.
+    static int ShapeType(dynamic shape)
+    {
+        try { return (int)shape.Type; } catch (Exception) { return 0; }
+    }
+
+    static bool IsOleShape(dynamic shape)
+    {
+        int t = ShapeType(shape);
+        return t == 1 || t == 2 || t == 5;
+    }
+
+    static bool IsPictureShape(dynamic shape)
+    {
+        int t = ShapeType(shape);
+        return t != 0 && !IsOleShape(shape);
+    }
+
+    static int CountOleShapes(dynamic range)
+    {
+        int count = 0;
+        try
+        {
+            int n = (int)range.InlineShapes.Count;
+            for (int i = 1; i <= n; i++) if (IsOleShape(range.InlineShapes[i])) count++;
+        }
+        catch (Exception) { }
+        return count;
+    }
+
+    static bool HasOleShape(dynamic range) { return CountOleShapes(range) > 0; }
+
+    static int CountPictureShapes(dynamic range)
+    {
+        int count = 0;
+        try
+        {
+            int n = (int)range.InlineShapes.Count;
+            for (int i = 1; i <= n; i++) if (IsPictureShape(range.InlineShapes[i])) count++;
+        }
+        catch (Exception) { }
+        return count;
+    }
+
+    static bool HasPictureShape(dynamic range) { return CountPictureShapes(range) > 0; }
+
+    static Dictionary<string, object> DescribeOle(dynamic shape)
+    {
+        int t = ShapeType(shape);
+        string progId = "";
+        bool asIcon = false;
+        string label = "";
+        string alt = "";
+        try
+        {
+            dynamic ole = shape.OLEFormat;
+            try { progId = (string)ole.ProgID ?? ""; } catch (Exception) { }
+            if (progId.Length == 0) { try { progId = (string)ole.ClassType ?? ""; } catch (Exception) { } }
+            try { asIcon = Truthy(ole.DisplayAsIcon); } catch (Exception) { }
+            try { label = ((string)ole.IconLabel ?? "").Trim(); } catch (Exception) { }
+        }
+        catch (Exception) { }
+        try { alt = ((string)shape.AlternativeText ?? "").Trim(); } catch (Exception) { }
+        if (progId.Length == 0) progId = "unknown";
+        Dictionary<string, object> info = new Dictionary<string, object>();
+        info["kind"] = t == 2 ? "linked" : "embedded";
+        info["progId"] = progId;
+        string friendly = OleTypeLabel(progId);
+        if (friendly != null) info["type"] = friendly;
+        info["display"] = asIcon ? "icon" : "content";
+        if (label.Length > 0) info["label"] = label;
+        if (alt.Length > 0) info["name"] = alt;
+        return info;
+    }
+
+    static List<object> ReadOleObjects(dynamic range)
+    {
+        List<object> list = new List<object>();
+        try
+        {
+            int n = (int)range.InlineShapes.Count;
+            for (int i = 1; i <= n; i++)
+            {
+                dynamic shape = range.InlineShapes[i];
+                if (IsOleShape(shape)) list.Add(DescribeOle(shape));
+            }
+        }
+        catch (Exception) { }
+        return list;
+    }
+
+    static string OleSummaryMark(Dictionary<string, object> info)
+    {
+        string kind = (string)info["kind"];
+        string progId = (string)info["progId"];
+        object typeObj, labelObj, nameObj;
+        string type = info.TryGetValue("type", out typeObj) ? (string)typeObj : null;
+        string display = (string)info["display"];
+        string label = info.TryGetValue("label", out labelObj) ? (string)labelObj : null;
+        string name = info.TryGetValue("name", out nameObj) ? (string)nameObj : null;
+        List<string> parts = new List<string>();
+        parts.Add(type != null ? progId + " (" + type + ")" : progId);
+        parts.Add(display == "icon" && !string.IsNullOrEmpty(label) ? "icon \"" + label + "\"" : display);
+        if (!string.IsNullOrEmpty(name) && name != label) parts.Add("file \"" + name + "\"");
+        return "[" + kind + " object: " + string.Join(", ", parts.ToArray()) + "]";
+    }
+
+    static string CellTextWithShapes(dynamic range)
+    {
+        string text = Clean((string)range.Text);
+        List<string> marks = new List<string>();
+        foreach (object raw in ReadOleObjects(range))
+            marks.Add(OleSummaryMark((Dictionary<string, object>)raw));
+        int pics = CountPictureShapes(range);
+        if (pics == 1) marks.Add("[picture]");
+        else if (pics > 1) marks.Add("[" + pics + " pictures]");
+        if (marks.Count == 0) return text;
+        string suffix = string.Join(" ", marks.ToArray());
+        return text.Length == 0 ? suffix : text + " " + suffix;
+    }
+
+    static string InsertObject(dynamic doc, Bag op)
+    {
+        string full = ValidateObjectPath(op.Need("path"));
+        if (op.Has("link") && op.On("link"))
+            throw new Fail("BAD_ARGS", "Linked OLE objects (link: true) are not supported; omit link or set link: false to embed a self-contained copy.");
+        string display = ValidateObjectDisplay(op.Str("display", "content"));
+        bool asIcon = display == "icon";
+        string iconLabel = op.Str("iconLabel", null);
+        bool hasWidth = op.Has("width");
+        float widthPt = hasWidth ? (float)op.Points("width", 300) : 0f;
+        if (hasWidth && widthPt <= 0f)
+            throw new Fail("BAD_ARGS", "\"width\" must be greater than zero.");
+        string caption = op.Has("caption") ? op.Need("caption") : null;
+        string fileName = Path.GetFileName(full);
+        string ext = (Path.GetExtension(full) ?? "").ToLowerInvariant();
+        string label = string.IsNullOrEmpty(iconLabel) ? fileName : iconLabel.Trim();
+
+        int parasBefore = (int)doc.Paragraphs.Count;
+        dynamic p = NewParagraph(doc, op);
+        bool addedPara = (int)doc.Paragraphs.Count > parasBefore;
+        string bodyFont = null, bodyFarEast = null;
+        try { if ((int)p.OutlineLevel == 10) { bodyFont = (string)p.Range.Font.Name; bodyFarEast = (string)p.Range.Font.NameFarEast; } } catch (Exception) { }
+        Plain(p, "Normal");
+        Follow(doc, p.Range);
+
+        dynamic shape = null;
+        object miss = Type.Missing;
+        dynamic at = p.Range.Duplicate;
+        at.Collapse(1);
+        try
+        {
+            if (asIcon)
+            {
+                try
+                {
+                    shape = at.InlineShapes.AddOLEObject(miss, full, false, true, miss, miss, label, at);
+                }
+                catch (COMException)
+                {
+                    // Fallback to OLE Package when the registered server rejects icon creation without an explicit IconFileName.
+                    dynamic retry = p.Range.Duplicate;
+                    retry.Collapse(1);
+                    shape = retry.InlineShapes.AddOLEObject("Package", full, false, true, miss, miss, label, retry);
+                }
+            }
+            else
+            {
+                shape = at.InlineShapes.AddOLEObject(miss, full, false, false, miss, miss, miss, at);
+            }
+        }
+        catch (COMException error)
+        {
+            if (addedPara)
+            {
+                try
+                {
+                    if ((int)p.Range.InlineShapes.Count == 0 && Clean((string)p.Range.Text).Length == 0)
+                        p.Range.Delete();
+                }
+                catch (Exception) { }
+            }
+            string detail = error.Message != null ? error.Message.Trim() : "COM error";
+            string hint = Suite == "wps"
+                ? " WPS Writer may not support embedding this file type via OLE."
+                : asIcon
+                    ? " Make sure the file is readable and not exclusively locked by another application."
+                    : " No OLE server may be registered on this machine to render \"" + (ext.Length > 0 ? ext : fileName) + "\" as content; retry with display: \"icon\".";
+            throw new Fail("OFFICE_ERROR", "Could not embed \"" + fileName + "\" as an OLE object: " + detail + "." + hint);
+        }
+
+        Cramped = true;
+        try { shape.AlternativeText = fileName; } catch (Exception) { }
+
+        float origW = 0f, origH = 0f;
+        try { origW = (float)shape.Width; origH = (float)shape.Height; } catch (Exception) { }
+        float targetW = hasWidth ? widthPt : 0f;
+        if (!hasWidth && !asIcon && origW > 0f)
+        {
+            float maxW = 0f;
+            bool inTable = false;
+            try { inTable = Truthy(p.Range.Information[12]); } catch (Exception) { }
+            if (inTable)
+            {
+                try { maxW = (float)p.Range.Cells[1].Width - 12f; } catch (Exception) { }
+            }
+            else
+            {
+                try
+                {
+                    dynamic setup = p.Range.Sections[1].PageSetup;
+                    maxW = (float)setup.PageWidth - (float)setup.LeftMargin - (float)setup.RightMargin;
+                }
+                catch (Exception) { }
+            }
+            if (maxW > 50f && origW > maxW) targetW = maxW;
+        }
+        if (targetW > 0f)
+        {
+            try
+            {
+                try { shape.LockAspectRatio = -1; } catch (Exception) { }
+                shape.Width = targetW;
+                // Word OLE InlineShapes often leave Height unchanged when Width is set even with LockAspectRatio = -1.
+                if (origW > 1f && origH > 1f)
+                {
+                    float expectedH = origH * (targetW / origW);
+                    float actualH = (float)shape.Height;
+                    if (Math.Abs(actualH - expectedH) > Math.Max(1f, expectedH * 0.05f))
+                        shape.Height = expectedH;
+                }
+            }
+            catch (COMException) { }
+        }
+
+        try { p.Range.ParagraphFormat.CharacterUnitFirstLineIndent = 0; p.Range.ParagraphFormat.FirstLineIndent = 0; p.Range.ParagraphFormat.Alignment = 1; } catch (COMException) { }
+        WordFormat(p.Range, StyleLess(op));
+        p.Range.ParagraphFormat.SpaceBefore = Air;
+        if (caption != null) Caption(doc, shape.Range, false, caption, bodyFont, bodyFarEast);
+        else p.Range.ParagraphFormat.SpaceAfter = Air;
+
+        Dictionary<string, object> info = DescribeOle(shape);
+        string progId = (string)info["progId"];
+        string actualDisplay = (string)info["display"];
+        double cmW = 0, cmH = 0;
+        try { cmW = Math.Round((double)shape.Width / 28.3465, 1); cmH = Math.Round((double)shape.Height / 28.3465, 1); } catch (Exception) { }
+        string sizeText = cmW > 0 && cmH > 0 ? ", " + cmW.ToString(System.Globalization.CultureInfo.InvariantCulture) + " × " + cmH.ToString(System.Globalization.CultureInfo.InvariantCulture) + " cm" : "";
+        int paraIndex = 0;
+        try { paraIndex = Index(doc, p); } catch (Exception) { }
+        string whereText = paraIndex > 0 ? " at paragraph " + paraIndex : "";
+        string note = "";
+        if (!asIcon && string.Equals(progId, "Package", StringComparison.OrdinalIgnoreCase))
+            note = " — NOTE no content OLE server is registered for " + (ext.Length > 0 ? ext : "this file type") + " on this machine, so Word embedded it as an OLE Package (use display: \"icon\" with iconLabel to customize the icon caption)";
+        else if (!asIcon)
+            note = " (self-contained copy; preview is a static snapshot until double-clicked and edited in Word)";
+        else
+            note = " (self-contained copy)";
+        return "embedded object \"" + fileName + "\" (" + progId + ", " + actualDisplay + sizeText + ")" + whereText + note;
+    }
+
     static object WordRead(dynamic doc, Bag a)
     {
         Dictionary<string, object> result = new Dictionary<string, object>();
@@ -2502,7 +2810,7 @@ static class Program
                 List<object> row = new List<object>();
                 for (int c = 1; c <= cols; c++)
                 {
-                    try { row.Add(Clean((string)table.Cell(r, c).Range.Text)); }
+                    try { row.Add(CellTextWithShapes(table.Cell(r, c).Range)); }
                     catch (COMException) { row.Add(null); }
                 }
                 grid.Add(row);
@@ -2540,6 +2848,10 @@ static class Program
                 }
                 item["i"] = i;
                 item["text"] = full ? text : Clip(text, 100);
+                List<object> oles = ReadOleObjects(p.Range);
+                if (oles.Count > 0) item["objects"] = oles;
+                int pics = CountPictureShapes(p.Range);
+                if (pics > 0) item["pictures"] = pics;
                 string style = null;
                 try { style = (string)p.Style.NameLocal; } catch (Exception) { }
                 if (style != null && style == titleStyle) item["style"] = "Title";
@@ -2932,7 +3244,7 @@ static class Program
             dynamic next = doc.Range(end, end).Paragraphs[1];
             int to = 0;
             if (Truthy(next.Range.Information[12])) to = (int)next.Range.Tables[1].Range.End;
-            else if ((int)next.Range.InlineShapes.Count > 0)
+            else if (HasPictureShape(next.Range))
             {
                 to = (int)next.Range.End;
                 dynamic caption = next.Next();
@@ -3133,7 +3445,7 @@ static class Program
     {
         int moved = 0, blocks = 0, figures = (int)doc.InlineShapes.Count, tables = (int)doc.Tables.Count;
         List<int> all = new List<int>();
-        for (int i = 1; i <= figures; i++) all.Add(i);
+        for (int i = 1; i <= figures; i++) if (IsPictureShape(doc.InlineShapes[i])) all.Add(i);
         for (int i = 1; i <= tables; i++) all.Add(-i);
         int docEnd = 0;
         foreach (int index in all)
@@ -3277,7 +3589,7 @@ static class Program
                 // A picture or a table written among the paragraphs goes in right there, in order.
                 string nested = item.Str("op", null);
                 if (nested == null && !item.Has("text")) nested = item.Has("path") ? "insert_image" : item.Has("data") ? "insert_table" : null;
-                if (nested == "insert_image" || nested == "insert_table")
+                if (nested == "insert_image" || nested == "insert_table" || nested == "insert_object")
                 {
                     Dictionary<string, object> inner = item.Copy();
                     inner.Remove("op"); inner.Remove("para"); inner.Remove("where"); inner.Remove("expect");
@@ -3364,6 +3676,7 @@ static class Program
             string replacement = Lines(op.Raw("text") ?? "");
             ParseNotes(replacement);
             if ((int)p.Range.Footnotes.Count > 0) throw new Fail("BAD_ARGS", "This paragraph contains native footnotes. Use replace_text on a smaller piece; set_text would discard the notes.");
+            if (HasOleShape(p.Range)) throw new Fail("BAD_ARGS", "This paragraph contains an embedded/linked OLE object. Use delete_range to remove it explicitly; set_text would discard the object.");
             dynamic range = p.Range;
             range.MoveEnd(1, -1);
             range.Text = "";
@@ -3384,7 +3697,8 @@ static class Program
             if (!op.Has("para") && !op.Has("find")) throw new Fail("BAD_ARGS", "Say what to delete with \"para\" (and \"to\") or \"find\".");
             dynamic gone = WordRange(doc, op);
             int removedNotes = (int)gone.Footnotes.Count;
-            string note = removedNotes > 0 ? " (" + removedNotes + " footnote(s) removed with it)" : "";
+            int removedObjects = CountOleShapes(gone);
+            string note = (removedNotes > 0 ? " (" + removedNotes + " footnote(s) removed with it)" : "") + (removedObjects > 0 ? " (" + removedObjects + " embedded/linked object(s) removed with it)" : "");
             // Word, asked to delete a range that is exactly a table (or ends on one), empties the cells and leaves the
             // grid standing; inside a cell of another table it refuses outright. A table that lies wholly within the
             // paragraphs named is taken out as a table first, and the text around it after that.
@@ -3567,6 +3881,7 @@ static class Program
             else p.Range.ParagraphFormat.SpaceAfter = Air;
             return "image inserted" + (Nested ? "" : SmallNote());
         }
+        if (type == "insert_object") return InsertObject(doc, op);
         if (type == "insert_diagram" || type == "insert_flowchart") return Diagram(doc, op);
         if (type == "insert_references") return References(doc, op);
         if (type == "style_format") return StyleFormat(doc, op);
@@ -3632,19 +3947,35 @@ static class Program
         }
         if (type == "set_image")
         {
-            int total = (int)doc.InlineShapes.Count;
             dynamic picture = null;
             if (op.Has("para"))
             {
                 dynamic range = Para(doc, op.Int("para", 1), null).Range;
-                if ((int)range.InlineShapes.Count == 0) throw new Fail("NOT_FOUND", "Paragraph " + op.Int("para", 1) + " holds no picture. Pictures show as \"/\" in office_read.");
-                picture = range.InlineShapes[1];
+                int count = (int)range.InlineShapes.Count;
+                for (int i = 1; i <= count; i++)
+                {
+                    dynamic candidate = range.InlineShapes[i];
+                    if (IsPictureShape(candidate)) { picture = candidate; break; }
+                }
+                if (picture == null)
+                {
+                    if (HasOleShape(range))
+                        throw new Fail("NOT_FOUND", "Paragraph " + op.Int("para", 1) + " holds an embedded/linked OLE object, not a picture; set_image only resizes pictures.");
+                    throw new Fail("NOT_FOUND", "Paragraph " + op.Int("para", 1) + " holds no picture. Pictures show as [picture] in office_read.");
+                }
             }
             else
             {
+                List<object> pictures = new List<object>();
+                int total = (int)doc.InlineShapes.Count;
+                for (int i = 1; i <= total; i++)
+                {
+                    dynamic candidate = doc.InlineShapes[i];
+                    if (IsPictureShape(candidate)) pictures.Add(candidate);
+                }
                 int n = op.Int("image", 1);
-                if (n < 1 || n > total) throw new Fail("NOT_FOUND", "There is no picture " + n + " (the document has " + total + ").");
-                picture = doc.InlineShapes[n];
+                if (n < 1 || n > pictures.Count) throw new Fail("NOT_FOUND", "There is no picture " + n + " (the document has " + pictures.Count + " picture(s)).");
+                picture = pictures[n - 1];
             }
             Follow(doc, picture.Range);
             picture.LockAspectRatio = -1;

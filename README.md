@@ -38,6 +38,7 @@
 | 提醒纯文本公式 | 正文里出现 d_k、10^18 这类没写成公式的下标和幂时，结果里会提醒模型改用公式 |
 | 三线表与表格格式 | `insert_table` 的 `borders` 可选 `grid`（全框线）、`three-line`（论文三线表：上下粗线、表头下细线）、`none`；`format_table` 修改已有表格的框线、字号、行高、是否保持在同一页 |
 | 图片尺寸 | `set_image` 调整已有图片的宽高（磅或 `"12cm"`）；插图所在段落不受固定行距裁切。插入的图（Word 与 PowerPoint，支持 PNG、JPG、SVG 矢量图）如果被缩到远小于绘制时的尺寸，结果里会告诉 AI 图中文字实际只有几磅，让它按版面重画 |
+| 嵌入文件对象 | Word 中可用 `insert_object` 执行“插入 → 对象 → 由文件创建”（默认 `link: false`，不链接到文件），把 Excel、Word、PPT、PDF 等本地文件作为原生 OLE 对象嵌入 `.docx`（文档自包含，删除或移动源文件后仍可双击打开）。默认按内容预览显示（`display: "content"`），也可设 `display: "icon"` 与 `iconLabel` 显示为图标，支持 `width`、`para`/`expect`/`where` 和整批 Ctrl+Z 撤销。`office_read` 区分嵌入对象（显示 ProgID、类型、显示形态与文件名）和普通图片，`set_image` / `fill_gaps` 不会误将 OLE 对象当作图片，可执行/脚本类文件会被安全拒绝 |
 | 消除图表前的留白 | `fill_gaps`：图或表在上一页放不下而整块移到下一页时，上一页底部会空出一截；这条指令像排版软件那样把图表后面的正文段落提到图表前面，把空白填上（不会让正文越过标题） |
 | 图表与正文连续写 | `insert_paragraphs` 的条目里可以直接放图片或表格，按顺序落在前后段落之间，不必再数段落号 |
 | 成型版式的幻灯片 | PowerPoint 里 AI 不再自己摆文本框：先选一套主题（ink、paper、ocean、forest、graphite 五套浅色，night、chalk、plum 三套深色，可改单个颜色和字体），再用一条 `slide` 指令生成一整页——封面、目录、章节页、要点、卡片、数据、图表（柱状、条形、折线，由形状绘制）、表格、公式卡片、时间线、流程、对比、满版配图、引言、结束页。版面、配色、字号、页码、切换和入场动画由插件按主题排好；标题里的 `**词**` 以强调色加粗，`$...$` 是公式，卡片可带线性图标。要点页配图时按图的形状排版：宽图横跨整页、要点排在图下，其他图放在文字旁边；图表、示意图用“配图页”时整张完整显示。整份演示文稿通常一两次调用完成 |
@@ -104,7 +105,7 @@ AI 只有在调用保存时才写入文件，不会替你关闭文档。
 
 `office_edit` 支持的操作：
 
-- Word：`insert_diagram`（流程图、结构图：用 Word 自己的形状画在文档里，节点按行列摆放，连线自动走直角，画完仍可逐个编辑）、`insert_paragraphs`、`set_text`、`replace_text`、`format_text`、`delete_range`、`insert_table`、`set_cell`、`insert_image`、`set_image`、`format_table`、`insert_references`、`insert_footnote`、`edit_footnote`、`delete_footnote`、`footnote_settings`、`insert_comment`、`edit_comment`、`delete_comment`、`style_format`、`page_setup`、`page_numbers`、`header`、`page_break`、`insert_toc`、`update_fields`
+- Word：`insert_diagram`（流程图、结构图：用 Word 自己的形状画在文档里，节点按行列摆放，连线自动走直角，画完仍可逐个编辑）、`insert_paragraphs`、`set_text`、`replace_text`、`format_text`、`delete_range`、`insert_table`、`set_cell`、`insert_image`、`insert_object`、`set_image`、`format_table`、`insert_references`、`insert_footnote`、`edit_footnote`、`delete_footnote`、`footnote_settings`、`insert_comment`、`edit_comment`、`delete_comment`、`style_format`、`page_setup`、`page_numbers`、`header`、`page_break`、`insert_toc`、`update_fields`
 - Excel：`write_range`（值或公式）、`format_range`、`autofit`、`insert_rows`、`delete_rows`、`add_sheet`、`rename_sheet`、`delete_sheet`、`add_chart`
 - PowerPoint：`theme`（配色之外还可定卡片、圆角、项目符号的样式，以及 LaTeX Beamer 风格的外框）、`slide`（成品版式；其中 `grid` 由 AI 按行列自由组合图表、数字、表格、步骤、引语等部件，不用给坐标）、`add_slide`、`set_text`、`format_text`、`add_textbox`、`add_image`、`add_smartart`、`add_table`、`add_shape`、`set_shape`、`delete_shape`、`delete_slide`、`move_slide`、`duplicate_slide`、`set_layout`、`set_background`、`set_notes`
 
@@ -166,6 +167,7 @@ DS Bot 桌面版使用宿主的 DSH Web 兼容层加载这个设置页。[v0.4.1
 - 引用按编号书写，插入或删除文献后不会自动重新编号。
 - 兼容模式（Word 97–2003 格式）的文档里不能建立原生公式。
 - WPS 文字里的公式是原生公式（由插件把 LaTeX 转成公式格式后插入），带编号的公式其编号跟在公式后面而不是靠右；WPS 演示不接受公式（不能建立，也不能粘贴），那里的公式由 WPS 文字排好后以矢量图片叠在文字上：颜色和字号与所在文字一致，放大不糊，但不能编辑，也不能转回文字；移动或改写带公式的文本框后需要重写其文本以重新摆放。幻灯片里公式多的话，推荐用 PowerPoint。WPS 文字里窗口不会跟随滚动到修改位置；资源管理器里双击后台文档时的行为没有像微软 Office 那样专门处理。其余操作与微软 Office 相同。
+- Word 嵌入 OLE 对象（`insert_object`）仅支持嵌入自包含副本（`link: false`），不支持外部链接对象（`link: true`）；按内容显示依赖本机已注册的 OLE 服务器（如 `.xlsx` 依赖 Excel），无对应服务器的类型会退化为 OLE Package 或可改用 `display: "icon"`；嵌入后的预览为插入时的静态快照，双击编辑后由 Word 更新；WPS 文字对 OLE 嵌入的支持可能有限。
 - 没有打开 Office 时处理文件、批量转换格式不在本插件范围内。
 
 ## 数据与隐私
@@ -184,6 +186,7 @@ pnpm run typecheck
 pnpm test
 pnpm run build
 node scripts/comments-smoke.mjs      # Word 批注、分节、页眉保护和目录验收
+node scripts/objects-smoke.mjs       # Word 原生 OLE 嵌入对象（内容/图标/往返/撤销/回归）验收
 node scripts/office-smoke.mjs        # 真实 Office：只操作脚本自己在临时目录里新建的文档
 node scripts/office-smoke.mjs --wps  # 同样的步骤，在 WPS Office 里
 node scripts/footnotes-smoke.mjs       # 原生脚注、公式、保存重开及跨页/跨节编号验收

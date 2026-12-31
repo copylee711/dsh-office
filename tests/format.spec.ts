@@ -14,6 +14,25 @@ describe('what the model reads', () => {
     expect(text).toContain('3 [page break]')
     expect(text).not.toContain('(empty)')
   })
+
+  it('distinguishes embedded/linked OLE objects from pictures and keeps them out of empty markers', () => {
+    const text = formatWord({
+      paragraphs: 4, tables: 0,
+      items: [
+        { i: 1, text: '正文' },
+        { i: 2, text: '', objects: [{ kind: 'embedded', progId: 'Excel.Sheet.12', type: 'Excel worksheet', display: 'content', name: 'data.xlsx' }] },
+        { i: 3, text: '', objects: [{ kind: 'embedded', progId: 'Excel.Sheet.12', type: 'Excel worksheet', display: 'icon', label: '原始数据.xlsx', name: 'data.xlsx' }] },
+        { i: 4, text: '', pictures: 1 },
+      ],
+    })
+    expect(text.split('\n')).toEqual([
+      '4 paragraphs, 0 table(s).',
+      '1 正文',
+      '2 [embedded object: Excel.Sheet.12 (Excel worksheet), content, file "data.xlsx"]',
+      '3 [embedded object: Excel.Sheet.12 (Excel worksheet), icon "原始数据.xlsx", file "data.xlsx"]',
+      '4 [picture]',
+    ])
+  })
   it('lists a Word document as numbered paragraphs with headings and tables', () => {
     const text = formatWord({
       paragraphs: 15, tables: 1, pages: 1, from: 1,
